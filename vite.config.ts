@@ -3,6 +3,8 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import inquiryHandler from './api/inquiry.ts'
 
 const localReviewsFile = path.resolve(process.cwd(), 'api/reviews.local.json')
 const localVisitorsFile = path.resolve(process.cwd(), 'api/visitors.local.json')
@@ -96,7 +98,38 @@ const localVisitorsApi = () => ({
   },
 })
 
+const localInquiryApi = () => ({
+  name: 'local-inquiry-api',
+  configureServer(server: { middlewares: { use: (route: string, handler: (req: IncomingMessage, res: ServerResponse) => void) => void } }) {
+    server.middlewares.use('/api/inquiry', (req, res) => {
+      let body = ''
+      req.on('data', (chunk: Buffer) => {
+        body += chunk.toString()
+      })
+      req.on('end', () => {
+        void inquiryHandler(
+          {
+            method: req.method,
+            body,
+            headers: req.headers,
+            socket: req.socket,
+          },
+          {
+            status: (code: number) => ({
+              json: (data: unknown) => {
+                res.statusCode = code
+                res.setHeader('Content-Type', 'application/json')
+                res.end(JSON.stringify(data))
+              },
+            }),
+          },
+        )
+      })
+    })
+  },
+})
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [localReviewsApi(), localVisitorsApi(), react(), tailwindcss()],
+  plugins: [localReviewsApi(), localVisitorsApi(), localInquiryApi(), react(), tailwindcss()],
 })

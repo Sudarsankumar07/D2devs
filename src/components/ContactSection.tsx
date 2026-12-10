@@ -1,42 +1,76 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { isTurnstileEnabled, submitInquiry, validateInquiryFields } from '../inquiry';
+import { TurnstileWidget } from './TurnstileWidget';
+
+const INITIAL_FORM_DATA = {
+  name: '',
+  email: '',
+  mobile: '',
+  message: '',
+  projectScope: 'AI & Machine Learning',
+};
 
 export const ContactSection: React.FC = () => {
-  const [formData, setFormData] = useState({
-    name: '',
-    email: '',
-    mobile: '',
-    message: '',
-    projectScope: 'AI & Machine Learning',
-  });
+  const [formData, setFormData] = useState(INITIAL_FORM_DATA);
+  const [website, setWebsite] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const loadedAtRef = useRef<number>(0);
+  const interactedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    loadedAtRef.current = Date.now();
+  }, []);
+
+  const markInteracted = () => {
+    interactedRef.current = true;
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.name || !formData.email) return;
-    
-    setIsSubmitting(true);
-    const formUrl = 'https://docs.google.com/forms/d/e/1FAIpQLSd_pr1BlGWrfvcKoMpDN3vmhYHB9IY0BNdxD3RVT35_L6CFZA/formResponse';
-    const formBody = new URLSearchParams();
-    formBody.append('entry.429560998', formData.name);
-    formBody.append('entry.1763658554', formData.email);
-    formBody.append('entry.387365061', formData.mobile);
-    formBody.append('entry.833238667', formData.projectScope);
-    formBody.append('entry.1292918307', formData.message);
+    setErrorMessage(null);
 
+    const validation = validateInquiryFields({
+      name: formData.name,
+      email: formData.email,
+      mobile: formData.mobile,
+      message: formData.message,
+    });
+    if (!validation.valid) {
+      setErrorMessage(validation.error ?? 'Please check your input and try again.');
+      return;
+    }
+
+    if (isTurnstileEnabled && !turnstileToken) {
+      setErrorMessage('Please complete the security check before submitting.');
+      return;
+    }
+
+    setIsSubmitting(true);
     try {
-      await fetch(formUrl, {
-        method: 'POST',
-        mode: 'no-cors',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: formBody.toString(),
+      await submitInquiry({
+        name: formData.name.trim(),
+        email: formData.email.trim(),
+        mobile: formData.mobile.trim(),
+        projectScope: formData.projectScope,
+        message: formData.message.trim(),
+        source: 'contact-section',
+        website,
+        loadedAt: loadedAtRef.current,
+        submittedAt: Date.now(),
+        interacted: interactedRef.current,
+        turnstileToken: turnstileToken || undefined,
       });
       setSubmitted(true);
     } catch (error) {
       console.error('Error submitting form', error);
-      alert('Failed to send transmission. Please try again later.');
+      setErrorMessage(
+        error instanceof Error
+          ? error.message
+          : 'Failed to send transmission. Please try again later.',
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -85,14 +119,39 @@ export const ContactSection: React.FC = () => {
                 Thank you, {formData.name}. Our lead system architect will review your parameters and initiate contact shortly.
               </p>
               <button
-                onClick={() => setSubmitted(false)}
+                onClick={() => {
+                  setFormData(INITIAL_FORM_DATA);
+                  setWebsite('');
+                  setTurnstileToken('');
+                  setErrorMessage(null);
+                  loadedAtRef.current = Date.now();
+                  interactedRef.current = false;
+                  setSubmitted(false);
+                }}
                 className="mt-4 px-6 py-2 bg-[#004ac6] text-white rounded-lg font-label-technical text-xs"
               >
                 Send Another Brief
               </button>
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-5">
+            <form onSubmit={handleSubmit} onFocus={markInteracted} className="space-y-5 relative">
+              {/* Honeypot trap for automated spam bots */}
+              <div
+                aria-hidden="true"
+                className="absolute -left-[9999px] top-auto w-px h-px overflow-hidden opacity-0 pointer-events-none"
+              >
+                <label htmlFor="contact-company-website">Website</label>
+                <input
+                  id="contact-company-website"
+                  name="website"
+                  type="text"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  value={website}
+                  onChange={(e) => setWebsite(e.target.value)}
+                />
+              </div>
+
               <div>
                 <label className="block font-label-technical text-xs text-[#0b1c30] uppercase mb-2">
                   Full Name / Entity *
@@ -100,8 +159,13 @@ export const ContactSection: React.FC = () => {
                 <input
                   type="text"
                   required
+                  minLength={2}
+                  maxLength={80}
                   value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                  onChange={(e) => {
+                    markInteracted();
+                    setFormData({ ...formData, name: e.target.value });
+                  }}
                   placeholder="e.g. Dr. Alex Vance"
                   className="w-full px-4 py-3 bg-white/70 border border-[#c3c6d7] rounded-xl font-sans text-sm text-[#0b1c30] focus:outline-none focus:border-[#004ac6]"
                 />
@@ -114,8 +178,12 @@ export const ContactSection: React.FC = () => {
                 <input
                   type="email"
                   required
+                  maxLength={120}
                   value={formData.email}
-                  onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                  onChange={(e) => {
+                    markInteracted();
+                    setFormData({ ...formData, email: e.target.value });
+                  }}
                   placeholder="alex@enterprise.com"
                   className="w-full px-4 py-3 bg-white/70 border border-[#c3c6d7] rounded-xl font-sans text-sm text-[#0b1c30] focus:outline-none focus:border-[#004ac6]"
                 />
@@ -128,10 +196,13 @@ export const ContactSection: React.FC = () => {
                 <input
                   type="tel"
                   required
-                  pattern="(?:\+91[\s-]?)?[6-9][0-9]{9}"
-                  title="Enter a valid Indian mobile number, such as +91 7448440471 or 7448440471"
+                  pattern="(?:\+91[\s-]?)?[6-9][0-9]{9}|\+(?:[1-8]|9[02-9])(?:[\s-]?[0-9]){7,14}"
+                  title="Enter a valid Indian mobile number (e.g. +91 7448440471 or 7448440471) or international number with country code"
                   value={formData.mobile}
-                  onChange={(e) => setFormData({ ...formData, mobile: e.target.value })}
+                  onChange={(e) => {
+                    markInteracted();
+                    setFormData({ ...formData, mobile: e.target.value });
+                  }}
                   placeholder="e.g. +91 7448440471"
                   className="w-full px-4 py-3 bg-white/70 border border-[#c3c6d7] rounded-xl font-sans text-sm text-[#0b1c30] focus:outline-none focus:border-[#004ac6]"
                 />
@@ -143,7 +214,10 @@ export const ContactSection: React.FC = () => {
                 </label>
                 <select
                   value={formData.projectScope}
-                  onChange={(e) => setFormData({ ...formData, projectScope: e.target.value })}
+                  onChange={(e) => {
+                    markInteracted();
+                    setFormData({ ...formData, projectScope: e.target.value });
+                  }}
                   className="w-full px-4 py-3 bg-white/70 border border-[#c3c6d7] rounded-xl font-sans text-sm text-[#0b1c30] focus:outline-none focus:border-[#004ac6]"
                 >
                   <option value="Website Development">Website &amp; Web App Development</option>
@@ -160,12 +234,27 @@ export const ContactSection: React.FC = () => {
                 </label>
                 <textarea
                   rows={4}
+                  maxLength={3000}
                   value={formData.message}
-                  onChange={(e) => setFormData({ ...formData, message: e.target.value })}
+                  onChange={(e) => {
+                    markInteracted();
+                    setFormData({ ...formData, message: e.target.value });
+                  }}
                   placeholder="Outline key performance goals, timeline expectations, or stack constraints..."
                   className="w-full px-4 py-3 bg-white/70 border border-[#c3c6d7] rounded-xl font-sans text-sm text-[#0b1c30] focus:outline-none focus:border-[#004ac6]"
                 />
               </div>
+
+              <TurnstileWidget onTokenChange={setTurnstileToken} />
+
+              {errorMessage && (
+                <p
+                  role="alert"
+                  className="text-xs font-sans text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-2.5"
+                >
+                  {errorMessage}
+                </p>
+              )}
 
               <button
                 type="submit"

@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Project } from '../types';
 import { TECHNICAL_SPECS } from '../data';
+import { isTurnstileEnabled, submitInquiry, validateInquiryFields } from '../inquiry';
+import { TurnstileWidget } from './TurnstileWidget';
 
 interface TechnicalSpecsModalProps {
   isOpen: boolean;
@@ -87,9 +89,26 @@ export const StartProjectModal: React.FC<StartProjectModalProps> = ({
   onClose,
   preselectedService,
 }) => {
+  if (!isOpen) return null;
+  return (
+    <StartProjectModalContent
+      key={preselectedService || 'default'}
+      onClose={onClose}
+      preselectedService={preselectedService}
+    />
+  );
+};
+
+const StartProjectModalContent: React.FC<Omit<StartProjectModalProps, 'isOpen'>> = ({
+  onClose,
+  preselectedService,
+}) => {
   const [step, setStep] = useState(1);
   const [submitted, setSubmitted] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [website, setWebsite] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
   const [form, setForm] = useState({
     name: '',
     email: '',
@@ -98,39 +117,68 @@ export const StartProjectModal: React.FC<StartProjectModalProps> = ({
     budget: 'MVP / Prototype',
     details: '',
   });
+  const loadedAtRef = useRef<number>(0);
+  const interactedRef = useRef<boolean>(false);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    loadedAtRef.current = Date.now();
+  }, []);
+
+  const markInteracted = () => {
+    interactedRef.current = true;
+  };
 
   const handleNext = async (e: React.FormEvent) => {
     e.preventDefault();
+    markInteracted();
+    setErrorMessage(null);
+
     if (step < 2) {
       setStep(2);
       return;
     }
 
+    const validation = validateInquiryFields({
+      name: form.name,
+      email: form.email,
+      mobile: form.mobile,
+      message: form.details,
+    });
+    if (!validation.valid) {
+      setErrorMessage(validation.error ?? 'Please check your input and try again.');
+      return;
+    }
+
+    if (isTurnstileEnabled && !turnstileToken) {
+      setErrorMessage('Please complete the security check before submitting.');
+      return;
+    }
+
     setIsSubmitting(true);
-    const formUrl = 'https://docs.google.com/forms/d/e/1FAIpQLSd_pr1BlGWrfvcKoMpDN3vmhYHB9IY0BNdxD3RVT35_L6CFZA/formResponse';
-    const formBody = new URLSearchParams();
-    formBody.append('entry.429560998', form.name);
-    formBody.append('entry.1763658554', form.email);
-    formBody.append('entry.387365061', form.mobile);
-    
-    const combinedDetails = `Service: ${form.service}\nBudget: ${form.budget}\nDetails: ${form.details}`;
-    formBody.append('entry.1292918307', combinedDetails);
+    const combinedDetails = `Service: ${form.service}\nBudget: ${form.budget}\nDetails: ${form.details.trim()}`;
 
     try {
-      await fetch(formUrl, {
-        method: 'POST',
-        mode: 'no-cors',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: formBody.toString(),
+      await submitInquiry({
+        name: form.name.trim(),
+        email: form.email.trim(),
+        mobile: form.mobile.trim(),
+        projectScope: form.service,
+        message: combinedDetails,
+        source: 'start-project-modal',
+        website,
+        loadedAt: loadedAtRef.current,
+        submittedAt: Date.now(),
+        interacted: interactedRef.current,
+        turnstileToken: turnstileToken || undefined,
       });
       setSubmitted(true);
     } catch (error) {
       console.error('Error submitting form', error);
-      alert('Failed to send transmission. Please try again later.');
+      setErrorMessage(
+        error instanceof Error
+          ? error.message
+          : 'Failed to send transmission. Please try again later.',
+      );
     } finally {
       setIsSubmitting(false);
     }
@@ -162,6 +210,15 @@ export const StartProjectModal: React.FC<StartProjectModalProps> = ({
               onClick={() => {
                 setSubmitted(false);
                 setStep(1);
+                setErrorMessage(null);
+                setForm({
+                  name: '',
+                  email: '',
+                  mobile: '',
+                  service: preselectedService || 'Website Development',
+                  budget: 'MVP / Prototype',
+                  details: '',
+                });
                 onClose();
               }}
               className="mt-4 px-8 py-3 bg-[#004ac6] text-white rounded-xl font-label-technical text-xs"
@@ -170,7 +227,24 @@ export const StartProjectModal: React.FC<StartProjectModalProps> = ({
             </button>
           </div>
         ) : (
-          <form onSubmit={handleNext} className="py-6 space-y-6">
+          <form onSubmit={handleNext} onFocus={markInteracted} className="py-6 space-y-6 relative">
+            {/* Honeypot trap for automated spam bots */}
+            <div
+              aria-hidden="true"
+              className="absolute -left-[9999px] top-auto w-px h-px overflow-hidden opacity-0 pointer-events-none"
+            >
+              <label htmlFor="modal-company-website">Website</label>
+              <input
+                id="modal-company-website"
+                name="website"
+                type="text"
+                tabIndex={-1}
+                autoComplete="off"
+                value={website}
+                onChange={(e) => setWebsite(e.target.value)}
+              />
+            </div>
+
             {step === 1 ? (
               <>
                 <div>
@@ -179,7 +253,10 @@ export const StartProjectModal: React.FC<StartProjectModalProps> = ({
                   </label>
                   <select
                     value={form.service}
-                    onChange={(e) => setForm({ ...form, service: e.target.value })}
+                    onChange={(e) => {
+                      markInteracted();
+                      setForm({ ...form, service: e.target.value });
+                    }}
                     className="w-full px-4 py-3 border border-gray-200 rounded-xl font-sans text-sm"
                   >
                     <option value="Website Development">Website &amp; Web App Development</option>
@@ -198,7 +275,10 @@ export const StartProjectModal: React.FC<StartProjectModalProps> = ({
                       <button
                         type="button"
                         key={b}
-                        onClick={() => setForm({ ...form, budget: b })}
+                        onClick={() => {
+                          markInteracted();
+                          setForm({ ...form, budget: b });
+                        }}
                         className={`py-3 px-2 rounded-xl font-label-technical text-xs border cursor-pointer transition-all ${
                           form.budget === b
                             ? 'bg-[#004ac6] text-white border-[#004ac6] font-bold'
@@ -213,7 +293,10 @@ export const StartProjectModal: React.FC<StartProjectModalProps> = ({
 
                 <button
                   type="button"
-                  onClick={() => setStep(2)}
+                  onClick={() => {
+                    markInteracted();
+                    setStep(2);
+                  }}
                   className="w-full py-3.5 bg-[#004ac6] text-white rounded-xl font-label-caps text-xs uppercase"
                 >
                   Continue to Contact Details &rarr;
@@ -228,8 +311,13 @@ export const StartProjectModal: React.FC<StartProjectModalProps> = ({
                   <input
                     type="text"
                     required
+                    minLength={2}
+                    maxLength={80}
                     value={form.name}
-                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                    onChange={(e) => {
+                      markInteracted();
+                      setForm({ ...form, name: e.target.value });
+                    }}
                     placeholder="e.g. Sarah Connor"
                     className="w-full px-4 py-3 border border-gray-200 rounded-xl font-sans text-sm"
                   />
@@ -242,8 +330,12 @@ export const StartProjectModal: React.FC<StartProjectModalProps> = ({
                   <input
                     type="email"
                     required
+                    maxLength={120}
                     value={form.email}
-                    onChange={(e) => setForm({ ...form, email: e.target.value })}
+                    onChange={(e) => {
+                      markInteracted();
+                      setForm({ ...form, email: e.target.value });
+                    }}
                     placeholder="sarah@cyberdyne.io"
                     className="w-full px-4 py-3 border border-gray-200 rounded-xl font-sans text-sm"
                   />
@@ -256,8 +348,13 @@ export const StartProjectModal: React.FC<StartProjectModalProps> = ({
                   <input
                     type="tel"
                     required
+                    pattern="(?:\+91[\s-]?)?[6-9][0-9]{9}|\+(?:[1-8]|9[02-9])(?:[\s-]?[0-9]){7,14}"
+                    title="Enter a valid Indian mobile number (e.g. +91 7448440471 or 7448440471) or international number with country code"
                     value={form.mobile}
-                    onChange={(e) => setForm({ ...form, mobile: e.target.value })}
+                    onChange={(e) => {
+                      markInteracted();
+                      setForm({ ...form, mobile: e.target.value });
+                    }}
                     placeholder="e.g. +91 7448440471"
                     className="w-full px-4 py-3 border border-gray-200 rounded-xl font-sans text-sm"
                   />
@@ -269,12 +366,27 @@ export const StartProjectModal: React.FC<StartProjectModalProps> = ({
                   </label>
                   <textarea
                     rows={3}
+                    maxLength={3000}
                     value={form.details}
-                    onChange={(e) => setForm({ ...form, details: e.target.value })}
+                    onChange={(e) => {
+                      markInteracted();
+                      setForm({ ...form, details: e.target.value });
+                    }}
                     placeholder="Describe your core requirements..."
                     className="w-full px-4 py-3 border border-gray-200 rounded-xl font-sans text-sm"
                   />
                 </div>
+
+                <TurnstileWidget onTokenChange={setTurnstileToken} />
+
+                {errorMessage && (
+                  <p
+                    role="alert"
+                    className="text-xs font-sans text-red-700 bg-red-50 border border-red-200 rounded-xl px-4 py-2.5"
+                  >
+                    {errorMessage}
+                  </p>
+                )}
 
                 <div className="flex gap-4">
                   <button
